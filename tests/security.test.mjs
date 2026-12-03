@@ -435,9 +435,9 @@ test('Nexi Alias + MAC: signed redirect, verified urlpost notification and situa
  }finally{globalThis.fetch=original}
 })
 test('legal texts fall back to bundled defaults and Cloudflare values win',async()=>{
- const env=await setup();delete env.PRIVACY_NOTICE;delete env.TERMS_NOTICE;delete env.RETURNS_ADDRESS;env.SHOP_VAT_NUMBER='01234567890'
+ const env=await setup();delete env.PRIVACY_NOTICE;delete env.TERMS_NOTICE;delete env.RETURNS_ADDRESS
  const privacy=(await(await request(env,'customer/privacy')).json()).notice,terms=(await(await request(env,'customer/terms')).json()).notice
- assert.match(privacy,/INFORMATIVA SUL TRATTAMENTO/);assert.match(terms,/Partita IVA 01234567890/);assert.ok(!terms.includes('{{VAT}}'))
+ assert.match(privacy,/INFORMATIVA SUL TRATTAMENTO/);assert.match(terms,/Partita IVA 01769440536/);assert.match(privacy,/RF S\.r\.l\.s\./)
  env.TERMS_NOTICE='Testo personalizzato'
  assert.equal((await(await request(env,'customer/terms')).json()).notice,'Testo personalizzato')
 })

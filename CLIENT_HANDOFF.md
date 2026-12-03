@@ -50,7 +50,7 @@ Se PowerShell non trova `node`, installa Node.js LTS e riapri il terminale. `Tes
 
 1. `WEB_PUSH_PUBLIC_KEY` come **Text**.
 2. `WEB_PUSH_PRIVATE_KEY` come **Secret**. Copiala direttamente in Cloudflare.
-3. `WEB_PUSH_SUBJECT` come **Text**, valore `mailto:info@deluclothesshop.it`.
+3. `WEB_PUSH_SUBJECT` come **Text**, valore `mailto:delu.follonica2023@gmail.com`.
 
 Genera una sola coppia per ambiente e conserva i valori in modo sicuro. Se hai già una coppia attiva, riusala. La rotazione richiede una nuova iscrizione push sui dispositivi.
 

@@ -109,7 +109,7 @@ Esegui `node scripts/admin-push-keys.mjs` una volta. Copia i tre valori in Cloud
 
 - `WEB_PUSH_PUBLIC_KEY` come Text.
 - `WEB_PUSH_PRIVATE_KEY` come Secret.
-- `WEB_PUSH_SUBJECT` come Text, nel formato `mailto:info@deluclothesshop.it`.
+- `WEB_PUSH_SUBJECT` come Text, nel formato `mailto:delu.follonica2023@gmail.com`.
 
 Mantieni la stessa coppia di chiavi fra i deploy. Con un nuovo dominio o una nuova coppia di chiavi ogni dispositivo deve riattivare le push. Non condividere la chiave privata e non salvarla nel repository.
 
