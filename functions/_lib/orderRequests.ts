@@ -1,6 +1,7 @@
 import { enqueueAdminPush } from './adminPush'
 import { clean, digest, email, limit, reply, token, validEmail } from './security'
 import { discountFor, enqueue, firstDeliveryForOrder, paidEmails } from './community'
+import { nexiConfigured, startNexiPayment } from './nexi'
 export async function requestTables(env:any){await env.DB.batch([
  env.DB.prepare("CREATE TABLE IF NOT EXISTS order_reviews (order_id TEXT PRIMARY KEY,state TEXT NOT NULL DEFAULT 'REVIEW',version INTEGER NOT NULL DEFAULT 1,reason TEXT NOT NULL DEFAULT '',payment_hash TEXT UNIQUE,payment_expires INTEGER,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"),
  env.DB.prepare("CREATE TABLE IF NOT EXISTS order_audit (id INTEGER PRIMARY KEY AUTOINCREMENT,order_id TEXT NOT NULL,action TEXT NOT NULL,snapshot TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"),
@@ -90,7 +91,7 @@ export async function orderRequestRoute(r:Request,env:any,path:string,admin:bool
   return reply({ok:true,...share})
  }
  if(action==='approve'){
- if(!env.NEXI_XPAY_API_KEY||!env.SITE_URL||!env.TERMS_NOTICE||!env.RETURNS_ADDRESS)return reply({error:'Completa Nexi, dominio, condizioni e indirizzo resi prima di confermare.'},503)
+ if(!nexiConfigured(env)||!env.SITE_URL||!env.TERMS_NOTICE||!env.RETURNS_ADDRESS)return reply({error:'Completa Nexi, dominio, condizioni e indirizzo resi prima di confermare.'},503)
  if(o.total_cents<=0)return reply({error:'Importo finale non valido'},400)
  const raw=token(),expires=Date.now()+7*86400000,cas=await env.DB.prepare("UPDATE order_reviews SET state='APPROVED',payment_hash=?,payment_expires=?,version=version+1 WHERE order_id=? AND state='REVIEW' AND version=? RETURNING order_id").bind(await digest(raw),expires,id,b.version).first()
  if(!cas)return reply({error:'Richiesta già modificata'},409)
@@ -110,12 +111,11 @@ export async function orderRequestRoute(r:Request,env:any,path:string,admin:bool
  const existing=await env.DB.prepare('SELECT * FROM payments WHERE order_id=?').bind(o.id).first()
  if(existing){const audit=await env.DB.prepare("SELECT snapshot FROM order_audit WHERE order_id=? AND action='HPP' ORDER BY id DESC LIMIT 1").bind(o.id).first();if(audit&&existing.status==='PENDING')return reply({hostedPage:JSON.parse(audit.snapshot).hostedPage});return reply({error:'Sessione di pagamento già avviata. Contatta il negozio prima di riprovare.'},409)}
  const cas=await env.DB.prepare("UPDATE order_reviews SET state='PAYMENT' WHERE order_id=? AND state='APPROVED' RETURNING order_id").bind(o.id).first();if(!cas)return reply({error:'Pagamento già in avvio. Attendi e aggiorna.'},409)
- const origin=base(env),payload={order:{orderId:o.id,amount:String(o.total_cents),currency:'EUR',description:'DeLù '+o.id,customerInfo:{cardHolderName:o.customer_name,cardHolderEmail:o.customer_email}},paymentSession:{actionType:'PAY',amount:String(o.total_cents),captureType:'IMPLICIT',language:'ita',resultUrl:origin+'/payment/result?orderId='+o.id,cancelUrl:origin+'/pay/'+raw,notificationUrl:origin+'/api/payments/nexi/notification'}}
+ const origin=base(env)
  await env.DB.prepare("INSERT INTO payments(order_id,provider,status,amount_cents) VALUES(?,'NEXI_XPAY','CREATING',?)").bind(o.id,o.total_cents).run()
- try{const res=await fetch((env.NEXI_XPAY_BASE_URL||'https://xpaysandbox.nexigroup.com/api/phoenix-0.0/psp').replace(/\/$/,'')+'/api/v1/orders/hpp',{method:'POST',headers:{'content-type':'application/json','X-API-KEY':env.NEXI_XPAY_API_KEY,'Correlation-Id':crypto.randomUUID()},body:JSON.stringify(payload)}),d:any=await res.json();if(!res.ok||!d.hostedPage||!d.securityToken)throw new Error('Nexi non ha restituito una sessione valida')
- if(!/^https:\/\//.test(d.hostedPage))throw new Error('URL Nexi non valido')
- await env.DB.batch([env.DB.prepare("UPDATE payments SET status='PENDING',security_token=? WHERE order_id=?").bind(d.securityToken,o.id),env.DB.prepare("INSERT INTO order_audit(order_id,action,snapshot) VALUES(?,'HPP',?)").bind(o.id,JSON.stringify({hostedPage:d.hostedPage}))]);return reply({hostedPage:d.hostedPage})
- }catch{await env.DB.prepare("UPDATE payments SET status='CHECK_REQUIRED' WHERE order_id=? AND status='CREATING'").bind(o.id).run();return reply({error:'Esito creazione pagamento incerto. Lo staff deve verificare Nexi prima di un nuovo tentativo.'},502)}
+ const started=await startNexiPayment(env,{orderId:o.id,amountCents:o.total_cents,description:'DeLù '+o.id,name:o.customer_name,email:o.customer_email,locale:'it',resultUrl:origin+'/payment/result?orderId='+o.id,cancelUrl:origin+'/pay/'+raw,notificationUrl:origin+'/api/payments/nexi/notification'})
+ if(!started.ok){await env.DB.prepare("UPDATE payments SET status='CHECK_REQUIRED' WHERE order_id=? AND status='CREATING'").bind(o.id).run();return reply({error:'Esito creazione pagamento incerto. Lo staff deve verificare Nexi prima di un nuovo tentativo.'},502)}
+ await env.DB.batch([env.DB.prepare("UPDATE payments SET status='PENDING',security_token=? WHERE order_id=?").bind(started.securityToken,o.id),env.DB.prepare("INSERT INTO order_audit(order_id,action,snapshot) VALUES(?,'HPP',?)").bind(o.id,JSON.stringify({hostedPage:started.hostedPage}))]);return reply({hostedPage:started.hostedPage})
 }
 async function createLabel(env:any,o:any,b:any){
  const paid=await env.DB.prepare("SELECT status FROM payments WHERE order_id=? AND status='PAID'").bind(o.id).first();if(!paid)return reply({error:'Etichetta disponibile solo dopo pagamento verificato.'},409)

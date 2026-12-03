@@ -82,6 +82,7 @@ The checkout uses the **Nexi XPay Hosted Payment Page**. Card details never pass
 
 Configure:
 
+- `NEXI_XPAY_ALIAS` + `NEXI_XPAY_MAC_KEY` — Alias and Chiave MAC from the Nexi welcome email (secrets). When set they take precedence: checkout redirects to the signed `ecommerce.nexi.it` DispatcherServlet page, the `urlpost` notification is verified by MAC and status is polled via `situazioneOrdine`. `NEXI_XPAY_ENV=test` targets `int-ecommerce.nexi.it` (test credentials only).
 - `NEXI_XPAY_API_KEY` — merchant API key supplied by Nexi
 - `NEXI_XPAY_BASE_URL` — sandbox while testing: `https://xpaysandbox.nexigroup.com/api/phoenix-0.0/psp`
 - `SITE_URL` — canonical HTTPS origin of the live shop

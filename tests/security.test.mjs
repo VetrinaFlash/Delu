@@ -397,3 +397,40 @@ test('single pelliccia has five colors, independent photos and stock in public D
  assert.equal(after.colorImages.filter(x=>x.color==='Rosso').length,2)
  assert.equal(after.colorImages.filter(x=>x.color==='Cammello').length,2)
 })
+test('Nexi Alias + MAC: signed redirect, verified urlpost notification and situazioneOrdine polling',async()=>{
+ const env=await setup();env.NEXI_XPAY_ALIAS='ALIAS_TEST';env.NEXI_XPAY_MAC_KEY='TEST_MAC_KEY';await request(env,'config')
+ env.DB.db.prepare("INSERT INTO products(id,name,slug,price_cents,category,stock) VALUES('mac1','Mac item','mac-item',2000,'Accessori',2)").run()
+ const {createHash}=await import('node:crypto'),sha1=s=>createHash('sha1').update(s).digest('hex')
+ const original=globalThis.fetch,lookups=[]
+ globalThis.fetch=async(url,init)=>{
+  const address=String(url)
+  if(address.includes('situazioneOrdine')){const body=JSON.parse(init.body);lookups.push(body)
+   assert.equal(body.mac,sha1('apiKey=ALIAS_TEST'+'codiceTransazione='+body.codiceTransazione+'timeStamp='+body.timeStamp+'TEST_MAC_KEY'))
+   const r={esito:'OK',idOperazione:'op1',timeStamp:'123'};r.mac=sha1('esito=OK'+'idOperazione=op1'+'timeStamp=123'+'TEST_MAC_KEY')
+   return new Response(JSON.stringify({...r,report:[{codiceTransazione:body.codiceTransazione,stato:'Autorizzato',importo:2690,divisa:'EUR',codiceAutorizzazione:'A1'}]}),{status:200})}
+  return new Response('{}',{status:200})
+ }
+ const notify=(fields)=>handler.onRequest({env,params:{},waitUntil:()=>{},request:new Request('https://shop.test/api/payments/nexi/notification',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams(fields).toString()})})
+ const sign=f=>sha1('codTrans='+f.codTrans+'esito='+f.esito+'importo='+f.importo+'divisa='+f.divisa+'data='+f.data+'orario='+f.orario+'codAut='+f.codAut+'TEST_MAC_KEY')
+ try{
+  const payload={termsAccepted:true,customer:{name:'Cliente',email:'buyer@example.test',phone:'+393331234567'},shipping:{address:'Via 3',city:'Roma',postcode:'00100',country:'IT'},items:[{id:'mac1',qty:1,size:'',color:''}]}
+  const first=await request(env,'checkout/nexi',payload);assert.equal(first.status,201)
+  const data=await first.json(),page=new URL(data.hostedPage),orderId=data.orderId,amount=page.searchParams.get('importo')
+  assert.equal(page.origin+page.pathname,'https://ecommerce.nexi.it/ecomm/ecomm/DispatcherServlet')
+  assert.equal(page.searchParams.get('alias'),'ALIAS_TEST');assert.equal(page.searchParams.get('codTrans'),orderId);assert.equal(page.searchParams.get('divisa'),'EUR')
+  assert.equal(page.searchParams.get('mac'),sha1('codTrans='+orderId+'divisa=EUR'+'importo='+amount+'TEST_MAC_KEY'))
+  assert.equal(page.searchParams.get('urlpost'),'https://shop.test/api/payments/nexi/notification')
+  assert.ok(!data.hostedPage.includes('TEST_MAC_KEY'),'secret key never leaves the server')
+  const paid={codTrans:orderId,esito:'OK',importo:amount,divisa:'EUR',data:'20261203',orario:'120000',codAut:'AUTH1'}
+  assert.equal((await notify({...paid,mac:'0'.repeat(40)})).status,401)
+  assert.equal((await notify({...paid,importo:'1',mac:sign({...paid,importo:'1'})})).status,400)
+  assert.equal((await notify({...paid,mac:sign(paid)})).status,200)
+  assert.equal(env.DB.db.prepare('SELECT status FROM payments WHERE order_id=?').get(orderId).status,'PAID')
+  assert.equal((await notify({...paid,mac:sign(paid)})).status,200,'duplicate notifications are idempotent')
+  // Second order: confirmed by polling situazioneOrdine instead of urlpost.
+  const second=await request(env,'checkout/nexi',payload);assert.equal(second.status,201)
+  const secondId=(await second.json()).orderId
+  const status=await(await request(env,'payments/nexi/status?orderId='+secondId)).json()
+  assert.equal(status.paid,true);assert.equal(lookups.length,1)
+ }finally{globalThis.fetch=original}
+})

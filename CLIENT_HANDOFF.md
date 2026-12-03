@@ -14,6 +14,7 @@ Apri **Workers & Pages → delu → Settings** e seleziona **Production**. Inser
 | Checkout | `PRIVACY_NOTICE` | Text. Contenuto di [PRIVACY_NOTICE.txt](PRIVACY_NOTICE.txt) |
 | Conferma ordini | `TERMS_NOTICE`, `RETURNS_ADDRESS` | Text. Condizioni di vendita approvate e indirizzo effettivo per i resi |
 | Email transazionali | `RESEND_API_KEY`, `EMAIL_FROM` | Secret per la chiave Resend. Text per il mittente su dominio verificato, ad esempio `DeLù <info@deluclothesshop.it>` se autorizzato in Resend |
+| Nexi XPay (Alias + MAC) | `NEXI_XPAY_ALIAS`, `NEXI_XPAY_MAC_KEY` | Secret per entrambi. Se presenti hanno la precedenza sulla API key. Produzione su `ecommerce.nexi.it`; `NEXI_XPAY_ENV=test` solo con credenziali di test |
 | Nexi XPay | `NEXI_XPAY_API_KEY`, `NEXI_XPAY_BASE_URL` | Secret per la chiave. Text per la base URL corrispondente alla chiave |
 | Push admin | `WEB_PUSH_PUBLIC_KEY`, `WEB_PUSH_PRIVATE_KEY`, `WEB_PUSH_SUBJECT` | Text, Secret, Text. Procedura PowerShell qui sotto |
 | Fidelity | `FIDELITY_TERMS` | Text. Regolamento effettivo della carta |

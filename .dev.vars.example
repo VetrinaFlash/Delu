@@ -2,7 +2,13 @@ ADMIN_EMAIL=admin@delu.it
 ADMIN_PASSWORD_SHA256=replace_with_sha256_hex
 AUTH_SECRET=replace_with_a_long_random_secret
 
-# Nexi XPay — use sandbox while testing
+# Nexi XPay — Alias + Chiave MAC (credenziali della mail di benvenuto Nexi).
+# Se impostati hanno la precedenza sulla API key. NEXI_XPAY_ENV=test solo con alias/chiave di test.
+NEXI_XPAY_ALIAS=replace_with_nexi_alias
+NEXI_XPAY_MAC_KEY=replace_with_nexi_mac_key
+NEXI_XPAY_ENV=production
+
+# Nexi XPay — in alternativa, API key (use sandbox while testing)
 NEXI_XPAY_API_KEY=replace_with_nexi_api_key
 NEXI_XPAY_BASE_URL=https://xpaysandbox.nexigroup.com/api/phoenix-0.0/psp
 SITE_URL=https://your-domain.example
