@@ -8,11 +8,11 @@ export const DEFAULT_TERMS_NOTICE="CONDIZIONI GENERALI DI VENDITA\nDELÙ CLOTHES
 export const DEFAULT_RETURNS_ADDRESS='RF S.r.l.s. – DeLù Clothes Shop, Via Roma 27, 58022 Follonica (GR), Italia'
 const filled=(v:unknown)=>typeof v==='string'&&v.trim().length>0
 /** Official domain registered with Nexi: payment return and notification URLs must use it. */
-export const CANONICAL_SITE_URL='https://www.deluclotheshop.it'
-/** SITE_URL left empty, on the old pages.dev address or on the bare domain is replaced by the www domain registered on Nexi. */
+export const CANONICAL_SITE_URL='https://deluclotheshop.it'
+/** SITE_URL left empty, on the old pages.dev address or on www is replaced by https://deluclotheshop.it, the site URL registered in the Nexi XPay configuration. */
 export function withSiteUrl<T extends Record<string,any>>(env:T):T{
  const current=String(env.SITE_URL||'').trim()
- if(current&&!/^https?:\/\/(delu-49u\.pages\.dev|deluclotheshop\.it)\/?$/i.test(current))return env
+ if(current&&!/^https?:\/\/(delu-49u\.pages\.dev|www\.deluclotheshop\.it)\/?$/i.test(current))return env
  return{...env,SITE_URL:CANONICAL_SITE_URL}
 }
 export function withLegalDefaults<T extends Record<string,any>>(env:T):T{

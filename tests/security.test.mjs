@@ -477,8 +477,8 @@ test('Nexi return/notification URLs use the official domain instead of the old p
  env.DB.db.prepare("INSERT INTO products(id,name,slug,price_cents,category,stock) VALUES('dom1','Dom','dom',2000,'Accessori',2)").run()
  const r=await request(env,'checkout/nexi',{termsAccepted:true,customer:{name:'C',email:'b@example.test',phone:'+393331234567'},shipping:{address:'Via 3',city:'Roma',postcode:'00100',country:'IT'},items:[{id:'dom1',qty:1,size:'',color:''}]})
  const page=new URL((await r.json()).hostedPage)
- assert.equal(page.searchParams.get('urlpost'),'https://www.deluclotheshop.it/api/payments/nexi/notification')
- assert.ok(page.searchParams.get('url').startsWith('https://www.deluclotheshop.it/payment/result'))
+ assert.equal(page.searchParams.get('urlpost'),'https://deluclotheshop.it/api/payments/nexi/notification')
+ assert.ok(page.searchParams.get('url').startsWith('https://deluclotheshop.it/payment/result'))
 })
 test('admin nexi log requires admin session',async()=>{const env=await setup();const r=await request(env,'admin/nexi-log');assert.ok([401,403].includes(r.status))})
 test('Nexi Alias + MAC: urlpost sent as GET is accepted and every hit is logged',async()=>{
