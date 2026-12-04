@@ -422,8 +422,12 @@ test('Nexi Alias + MAC: signed redirect, verified urlpost notification and situa
   assert.equal(page.searchParams.get('urlpost'),'https://shop.test/api/payments/nexi/notification')
   assert.ok(!data.hostedPage.includes('TEST_MAC_KEY'),'secret key never leaves the server')
   const paid={codTrans:orderId,esito:'OK',importo:amount,divisa:'EUR',data:'20261203',orario:'120000',codAut:'AUTH1'}
-  assert.equal((await notify({...paid,mac:'0'.repeat(40)})).status,401)
-  assert.equal((await notify({...paid,importo:'1',mac:sign({...paid,importo:'1'})})).status,400)
+  // Bad MAC / wrong amount: answered 200 (Nexi would void a real payment otherwise) but never marked paid.
+  const forged=await notify({...paid,mac:'0'.repeat(40)});assert.equal(forged.status,200);assert.equal((await forged.json()).ok,false)
+  assert.notEqual(env.DB.db.prepare('SELECT status FROM payments WHERE order_id=?').get(orderId).status,'PAID')
+  assert.equal((await(await notify({...paid,importo:'1',mac:sign({...paid,importo:'1'})})).json()).ok,false)
+  assert.equal(env.DB.db.prepare('SELECT status FROM payments WHERE order_id=?').get(orderId).status,'CHECK_REQUIRED')
+  assert.ok(env.DB.db.prepare("SELECT COUNT(*) n FROM order_audit WHERE order_id=? AND action='NEXI_NOTIFY_REJECTED'").get(orderId).n>=1)
   assert.equal((await notify({...paid,mac:sign(paid)})).status,200)
   assert.equal(env.DB.db.prepare('SELECT status FROM payments WHERE order_id=?').get(orderId).status,'PAID')
   assert.equal((await notify({...paid,mac:sign(paid)})).status,200,'duplicate notifications are idempotent')
@@ -440,4 +444,31 @@ test('legal texts fall back to bundled defaults and Cloudflare values win',async
  assert.match(privacy,/INFORMATIVA SUL TRATTAMENTO/);assert.match(terms,/Partita IVA 01769440536/);assert.match(privacy,/RF S\.r\.l\.s\./)
  env.TERMS_NOTICE='Testo personalizzato'
  assert.equal((await(await request(env,'customer/terms')).json()).notice,'Testo personalizzato')
+})
+test('Nexi Alias + MAC: voided or refused authorisations are never marked paid',async()=>{
+ const env=await setup();env.NEXI_XPAY_ALIAS='ALIAS_TEST';env.NEXI_XPAY_MAC_KEY='TEST_MAC_KEY';await request(env,'config')
+ env.DB.db.prepare("INSERT INTO products(id,name,slug,price_cents,category,stock) VALUES('mac2','Mac item 2','mac-item-2',2000,'Accessori',5)").run()
+ const {createHash}=await import('node:crypto'),sha1=s=>createHash('sha1').update(s).digest('hex')
+ const original=globalThis.fetch;let report
+ globalThis.fetch=async(url,init)=>{
+  if(String(url).includes('situazioneOrdine')){const body=JSON.parse(init.body),r={esito:'OK',idOperazione:'op2',timeStamp:'9'};r.mac=sha1('esito=OK'+'idOperazione=op2'+'timeStamp=9'+'TEST_MAC_KEY')
+   return new Response(JSON.stringify({...r,report:report(body.codiceTransazione)}),{status:200})}
+  return new Response('{}',{status:200})
+ }
+ const payload={termsAccepted:true,customer:{name:'Cliente',email:'buyer@example.test',phone:'+393331234567'},shipping:{address:'Via 3',city:'Roma',postcode:'00100',country:'IT'},items:[{id:'mac2',qty:1,size:'',color:''}]}
+ const status=async id=>(await(await request(env,'payments/nexi/status?orderId='+id)).json())
+ try{
+  // Authorisation later voided (e.g. notification not accepted): stays unpaid.
+  const a=(await(await request(env,'checkout/nexi',payload)).json()).orderId
+  report=id=>[{codiceTransazione:id,stato:'Autorizzato',importo:2690,divisa:'EUR',dettaglio:[{stato:'Autorizzato'},{stato:'Annullato'}]}]
+  const s1=await status(a);assert.equal(s1.paid,false);assert.equal(s1.status,'CANCELED')
+  // Once a failure is recorded, a later "Autorizzato" answer cannot flip it to paid.
+  report=id=>[{codiceTransazione:id,stato:'Autorizzato',importo:2690,divisa:'EUR'}]
+  assert.equal((await status(a)).paid,false)
+  assert.notEqual(env.DB.db.prepare('SELECT status FROM payments WHERE order_id=?').get(a).status,'PAID')
+  // Refused card.
+  const b=(await(await request(env,'checkout/nexi',payload)).json()).orderId
+  report=id=>[{codiceTransazione:id,stato:'Negato',importo:2690,divisa:'EUR'}]
+  assert.equal((await status(b)).paid,false)
+ }finally{globalThis.fetch=original}
 })

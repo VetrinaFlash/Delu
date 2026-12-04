@@ -15,7 +15,7 @@ export type NexiOperation={orderId:string;operationId:string;operationResult:str
 export type NexiSession={orderId:string;amountCents:number;description:string;email:string;name:string;locale:string;resultUrl:string;cancelUrl:string;notificationUrl:string;extra?:Record<string,any>}
 export type NexiStart={ok:true;hostedPage:string;securityToken:string}|{ok:false;ambiguous:boolean;error:string}
 /** null = Nexi not reachable / answer not trustworthy: callers must not release stock. */
-export type NexiLookup=null|{found:false}|{found:true;operation:NexiOperation}
+export type NexiLookup=null|{found:false}|{found:true;operation:NexiOperation;raw?:string}
 
 const enc=new TextEncoder()
 const str=(v:unknown,max=300)=>String(v??'').trim().slice(0,max)
@@ -91,7 +91,7 @@ function currency(value:unknown){const c=str(value,3).toUpperCase();return c==='
  * Validate a server-to-server notification.
  * Returns the normalised operation plus the security token for API-key mode (checked by the caller against the DB).
  */
-export async function readNexiNotification(request:Request,env:NexiEnv):Promise<{ok:true;operation:NexiOperation;securityToken?:string}|{ok:false;status:number;error:string}>{
+export async function readNexiNotification(request:Request,env:NexiEnv):Promise<{ok:true;operation:NexiOperation;securityToken?:string}|{ok:false;status:number;error:string;form?:boolean;orderId?:string;debug?:Record<string,any>}>{
  const type=request.headers.get('content-type')||''
  if(/application\/json/i.test(type)){
   const b:any=await request.json().catch(()=>null),op=b?.operation
@@ -103,9 +103,10 @@ export async function readNexiNotification(request:Request,env:NexiEnv):Promise<
  const form=await request.formData().catch(()=>null)
  const f=(k:string)=>str(form?.get(k),300)
  const codTrans=f('codTrans'),esito=f('esito'),importo=f('importo'),divisa=f('divisa'),data=f('data'),orario=f('orario'),codAut=f('codAut'),mac=f('mac')
- if(!codTrans||!esito||!mac)return{ok:false,status:400,error:'Notifica non valida'}
+ const debug={fields:[...(form?.keys()||[])].sort().join(','),codTrans,esito,importo,divisa,data,orario,codAut:codAut?'set':'',codiceEsito:f('codiceEsito'),messaggio:f('messaggio').slice(0,120)}
+ if(!codTrans||!esito||!mac)return{ok:false,status:400,error:'Notifica non valida',form:true,orderId:codTrans,debug}
  const expected=await sha1Hex('codTrans='+codTrans+'esito='+esito+'importo='+importo+'divisa='+divisa+'data='+data+'orario='+orario+'codAut='+codAut+str(env.NEXI_XPAY_MAC_KEY))
- if(!sameHex(expected,mac))return{ok:false,status:401,error:'MAC non valido'}
+ if(!sameHex(expected,mac))return{ok:false,status:401,error:'MAC non valido',form:true,orderId:codTrans,debug}
  return{ok:true,operation:{orderId:codTrans.slice(0,80),operationId:(codAut||data+orario||esito).slice(0,120),operationResult:macResult(esito),operationAmount:cents(importo),operationCurrency:currency(divisa)}}
 }
 
@@ -129,12 +130,16 @@ export async function lookupNexiOrder(env:NexiEnv,orderId:string):Promise<NexiLo
   if(!sameHex(signed,str(d.mac)))return null
   const reports=(Array.isArray(d.report)?d.report:[]).filter((x:any)=>!x?.codiceTransazione||str(x.codiceTransazione,80)===orderId)
   if(!reports.length)return{found:false}
+  // Conservative: an order counts as paid only when Nexi reports an authorised/settled state and no
+  // negative state anywhere (report or operation details). A voided or refused authorisation is never paid.
   const state=(x:any)=>str(x?.stato,80)
-  const paid=reports.find((x:any)=>/^(autorizzat|contabilizzat)/i.test(state(x)))
+  const states=reports.flatMap((x:any)=>[state(x),...(Array.isArray(x?.dettaglio)?x.dettaglio.map(state):[])]).filter(Boolean)
+  const cancelled=states.some((x:string)=>/annullat|stornat|rimborsat|revocat/i.test(x))
+  const refused=states.some((x:string)=>/negat|rifiutat|\bko\b|errore|fallit|scadut/i.test(x))
+  const paid=!cancelled&&!refused?reports.find((x:any)=>/^(autorizzato|contabilizzato)$/i.test(state(x))):undefined
   const pick=paid||reports[reports.length-1]
-  const s=state(pick)
-  const result=paid?'EXECUTED':/annullat|stornat/i.test(s)?'CANCELED':/negat|rifiutat|ko|errore/i.test(s)?'DECLINED':'PENDING'
-  return{found:true,operation:{orderId,operationId:str(pick?.codiceAutorizzazione||d.idOperazione,120),operationResult:result,operationAmount:cents(pick?.importo),operationCurrency:currency(pick?.divisa||'EUR')}}
+  const result=paid?'EXECUTED':cancelled?'CANCELED':refused?'DECLINED':'PENDING'
+  return{found:true,raw:states.join(' | ').slice(0,300),operation:{orderId,operationId:str(pick?.codiceAutorizzazione||d.idOperazione,120),operationResult:result,operationAmount:cents(pick?.importo),operationCurrency:currency(pick?.divisa||'EUR')}}
  }
  let r:Response
  try{r=await fetch(apiBase(env)+'/api/v1/orders/'+encodeURIComponent(orderId),{headers:{'X-API-KEY':str(env.NEXI_XPAY_API_KEY),'Correlation-Id':crypto.randomUUID()}})}catch{return null}

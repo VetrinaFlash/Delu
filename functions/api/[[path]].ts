@@ -123,22 +123,35 @@ async function checkoutNexi(request:Request,env:Env){
 
 async function compensate(env:Env,done:any[]){for(const d of done){if(d.variantId)await env.DB.prepare('UPDATE product_variants SET stock=stock+?,updated_at=CURRENT_TIMESTAMP WHERE id=?').bind(d.qty,d.variantId).run();else await env.DB.prepare('UPDATE products SET stock=stock+?,updated_at=CURRENT_TIMESTAMP WHERE id=?').bind(d.qty,d.productId).run()}}
 async function finalizePaid(env:Env,orderId:string,operation:any){if(await reviewPaid(env,orderId,operation))return true;await ensureCommerceTables(env);const payment=await env.DB.prepare('SELECT * FROM payments WHERE order_id=?').bind(orderId).first();if(!payment)return false;if(['PAID','PAID_STOCK_REVIEW'].includes(payment.status)){await paidEmails(env,orderId,env.SITE_URL||'https://delu-49u.pages.dev');return true};await env.DB.prepare("UPDATE payments SET status='CHECK_REQUIRED',updated_at=CURRENT_TIMESTAMP WHERE order_id=? AND status='PROCESSING' AND updated_at < datetime('now','-5 minutes')").bind(orderId).run();const lock=await env.DB.prepare("UPDATE payments SET status='PROCESSING',updated_at=CURRENT_TIMESTAMP WHERE order_id=? AND status NOT IN ('PAID','PAID_STOCK_REVIEW','PROCESSING')").bind(orderId).run();if(Number(lock?.meta?.changes||0)===0){const latest=await env.DB.prepare('SELECT status FROM payments WHERE order_id=?').bind(orderId).first();return latest?.status==='PAID'||latest?.status==='PAID_STOCK_REVIEW'}const order=await env.DB.prepare('SELECT * FROM orders WHERE id=?').bind(orderId).first();if(!order){await env.DB.prepare("UPDATE payments SET status='ERROR',updated_at=CURRENT_TIMESTAMP WHERE order_id=?").bind(orderId).run();return false}const items=parseJson<any[]>(order.items_json,[]);const reservation=await reservationState(env,orderId);if(reservation==='HELD'){try{await completeReservedOrder(env,orderId,items,operation)}catch(error){await env.DB.prepare("UPDATE payments SET status='CHECK_REQUIRED',updated_at=CURRENT_TIMESTAMP WHERE order_id=? AND status='PROCESSING' AND EXISTS(SELECT 1 FROM stock_reservations WHERE order_id=? AND state='HELD')").bind(orderId,orderId).run().catch(console.error);throw error}await enqueueAdminPush(env,'paid-'+orderId,'DeLù · nuovo ordine pagato','Pagamento Nexi confermato. Prepara l’ordine '+orderId+'.');await paidEmails(env,orderId,env.SITE_URL||'https://delu-49u.pages.dev');return true}const done:any[]=[];for(const item of items){const v=await env.DB.prepare('SELECT id,stock FROM product_variants WHERE product_id=? AND color=? AND size=?').bind(item.id,text(item.color,80),text(item.size,40)).first();let res:any;if(v){res=await env.DB.prepare('UPDATE product_variants SET stock=stock-?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND stock>=?').bind(item.qty,v.id,item.qty).run();if(Number(res?.meta?.changes||0)>0)done.push({variantId:v.id,productId:item.id,qty:item.qty})}else{res=await env.DB.prepare('UPDATE products SET stock=stock-?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND stock>=?').bind(item.qty,item.id,item.qty).run();if(Number(res?.meta?.changes||0)>0)done.push({productId:item.id,qty:item.qty})}if(Number(res?.meta?.changes||0)===0){await compensate(env,done);await env.DB.prepare("UPDATE payments SET status='PAID_STOCK_REVIEW',operation_id=?,operation_result=?,updated_at=CURRENT_TIMESTAMP WHERE order_id=?").bind(text(operation?.operationId,120),text(operation?.operationResult,80),orderId).run();await env.DB.prepare("UPDATE orders SET status='Pagato - verifica stock',updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(orderId).run();return true}}const affected=[...new Set(items.map(x=>x.id))],statements:any[]=[];for(const item of items)statements.push(env.DB.prepare(`INSERT INTO inventory_movements (product_id,quantity_delta,reason,order_id) VALUES (?,?,'paid_order',?)`).bind(item.id,-item.qty,orderId));for(const id of affected)statements.push(env.DB.prepare('UPDATE products SET stock=COALESCE((SELECT SUM(stock) FROM product_variants WHERE product_id=?),stock),updated_at=CURRENT_TIMESTAMP WHERE id=?').bind(id,id));statements.push(env.DB.prepare("UPDATE payments SET status='PAID',operation_id=?,operation_result=?,updated_at=CURRENT_TIMESTAMP WHERE order_id=?").bind(text(operation?.operationId,120),text(operation?.operationResult,80),orderId));statements.push(env.DB.prepare("UPDATE orders SET status='Pagato - da preparare',updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(orderId));await env.DB.batch(statements);await enqueueAdminPush(env,'paid-'+orderId,'DeLù · nuovo ordine pagato','Pagamento Nexi confermato. Prepara l’ordine '+orderId+'.');await paidEmails(env,orderId,env.SITE_URL||'https://delu-49u.pages.dev');return true}
+const failedStates=['DECLINED','DENIED_BY_RISK','DENIED','THREEDS_FAILED','CANCELED','FAILED']
+async function nexiAudit(env:Env,orderId:string,action:string,data:any){try{await env.DB.prepare("CREATE TABLE IF NOT EXISTS order_audit (id INTEGER PRIMARY KEY AUTOINCREMENT,order_id TEXT NOT NULL,action TEXT NOT NULL,snapshot TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();await env.DB.prepare('INSERT INTO order_audit(order_id,action,snapshot) VALUES(?,?,?)').bind(orderId,action,JSON.stringify(data).slice(0,2000)).run()}catch(error){console.error('nexi audit',error)}}
 async function paymentNotification(request:Request,env:Env){await ensureCommerceTables(env)
+ const form=!/application\/json/i.test(request.headers.get('content-type')||'')
+ // Alias+MAC (urlpost): Nexi voids the transaction when this endpoint does not answer HTTP 200.
+ // Our own checks must never cancel a customer's real payment, so form notifications always get 200;
+ // anything we cannot accept is logged and the order is confirmed (or not) by polling situazioneOrdine.
+ const soft=(orderId:string,action:string,data:any)=>nexiAudit(env,orderId||'unknown',action,data).then(()=>json({ok:false,logged:true}))
  const n=await readNexiNotification(request,env)
- if(!n.ok)return json({error:n.error},n.status)
+ if(!n.ok){console.error('Nexi notification rejected',n.status,n.error,JSON.stringify(n.debug||{}));if(n.form)return soft(text(n.orderId,80),'NEXI_NOTIFY_REJECTED',{error:n.error,...(n.debug||{})});return json({error:n.error},n.status)}
  const op=n.operation,orderId=text(op.orderId,80)
- const p=await env.DB.prepare('SELECT * FROM payments WHERE order_id=?').bind(orderId).first()
- if(!p)return json({error:'Ordine non trovato'},404)
- // API-key notifications carry the session token; Alias+MAC notifications were already verified by MAC.
- if(n.securityToken!==undefined&&(!p.security_token||!safeEqual(String(p.security_token),n.securityToken)))return json({error:'Security token non valido'},401)
- if(['PAID','PAID_STOCK_REVIEW'].includes(p.status))return json({ok:true})
- const result=op.operationResult
- if(op.operationAmount!==Number(p.amount_cents))return json({error:'Importo notifica non coerente'},400)
- if(op.operationCurrency!=='EUR')return json({error:'Valuta notifica non coerente'},400)
- if(result==='EXECUTED')await finalizePaid(env,orderId,op)
- else{await env.DB.prepare("UPDATE payments SET status=?,operation_id=?,operation_result=?,updated_at=CURRENT_TIMESTAMP WHERE order_id=? AND status NOT IN ('PAID','PAID_STOCK_REVIEW','PROCESSING')").bind(result||'UNKNOWN',text(op.operationId,120),result,orderId).run()
-  if(['DECLINED','DENIED_BY_RISK','DENIED','THREEDS_FAILED','CANCELED','FAILED'].includes(result)){await releaseInventory(env,orderId,result);await paymentFailed(env,orderId,op)}}
- return json({ok:true})}
+ await nexiAudit(env,orderId,'NEXI_NOTIFY',op)
+ try{
+  const p=await env.DB.prepare('SELECT * FROM payments WHERE order_id=?').bind(orderId).first()
+  if(!p)return form?soft(orderId,'NEXI_NOTIFY_UNKNOWN_ORDER',op):json({error:'Ordine non trovato'},404)
+  // API-key notifications carry the session token; Alias+MAC notifications were already verified by MAC.
+  if(n.securityToken!==undefined&&(!p.security_token||!safeEqual(String(p.security_token),n.securityToken)))return json({error:'Security token non valido'},401)
+  if(['PAID','PAID_STOCK_REVIEW'].includes(p.status))return json({ok:true})
+  const result=op.operationResult
+  if(op.operationAmount!==Number(p.amount_cents)||op.operationCurrency!=='EUR'){
+   if(!form)return json({error:'Importo o valuta notifica non coerente'},400)
+   await env.DB.prepare("UPDATE payments SET status='CHECK_REQUIRED',updated_at=CURRENT_TIMESTAMP WHERE order_id=? AND status NOT IN ('PAID','PAID_STOCK_REVIEW')").bind(orderId).run()
+   return soft(orderId,'NEXI_NOTIFY_AMOUNT_MISMATCH',{expected:Number(p.amount_cents),...op})}
+  if(result==='EXECUTED')await finalizePaid(env,orderId,op)
+  else{await env.DB.prepare("UPDATE payments SET status=?,operation_id=?,operation_result=?,updated_at=CURRENT_TIMESTAMP WHERE order_id=? AND status NOT IN ('PAID','PAID_STOCK_REVIEW','PROCESSING')").bind(result||'UNKNOWN',text(op.operationId,120),result,orderId).run()
+   if(failedStates.includes(result)){await releaseInventory(env,orderId,result);await paymentFailed(env,orderId,op)}}
+  return json({ok:true})
+ }catch(error){console.error('Nexi notification processing failed',orderId,error);if(form)return soft(orderId,'NEXI_NOTIFY_ERROR',{error:String((error as any)?.message||error).slice(0,300),...op});throw error}
+}
 async function paymentStatus(request:Request,env:Env){if(!await limit(env,'payment-status:'+(request.headers.get('cf-connecting-ip')||'unknown'),120,60))return json({error:'Attendi prima di riprovare'},429)
  if(!nexiConfigured(env))return json({paid:false,status:'NOT_CONFIGURED'},503)
  await ensureCommerceTables(env)
@@ -147,7 +160,10 @@ async function paymentStatus(request:Request,env:Env){if(!await limit(env,'payme
  const p=await env.DB.prepare('SELECT * FROM payments WHERE order_id=?').bind(orderId).first()
  if(!p)return json({error:'Ordine non trovato'},404)
  if(['PAID','PAID_STOCK_REVIEW'].includes(p.status))return json({paid:true,status:p.status})
+ // A failure already recorded (verified notification or earlier check) is final: polling never turns it into a payment.
+ if(failedStates.includes(p.status))return json({paid:false,status:p.status})
  const found=await lookupNexiOrder(env,orderId)
+ if(found&&found.found)await nexiAudit(env,orderId,'NEXI_LOOKUP',{...found.operation,raw:found.raw})
  if(!found||!found.found)return json({paid:false,status:p.status})
  const op=found.operation,result=op.operationResult
  if(result==='EXECUTED'){if(op.operationAmount!==Number(p.amount_cents)||op.operationCurrency!=='EUR')return json({error:'Importo o valuta pagamento non coerente'},409)
