@@ -514,3 +514,16 @@ test('failed or cancelled Nexi payments give the reserved stock back',async()=>{
   await request(env,'payments/nexi/status?orderId='+b);assert.equal(stock(),3,'release is idempotent')
  }finally{globalThis.fetch=original}
 })
+test('in-store pickup: no address required and no shipping cost',async()=>{
+ const env=await setup();env.NEXI_XPAY_ALIAS='ALIAS_TEST';env.NEXI_XPAY_MAC_KEY='K';await request(env,'config')
+ env.DB.db.prepare("INSERT INTO products(id,name,slug,price_cents,category,stock) VALUES('pk1','Pick','pick',2000,'Accessori',2)").run()
+ const r=await request(env,'checkout/nexi',{termsAccepted:true,delivery:'pickup',customer:{name:'C',email:'b@example.test',phone:'+393331234567'},shipping:{country:'IT'},items:[{id:'pk1',qty:1,size:'',color:''}]})
+ assert.equal(r.status,201);const d=await r.json()
+ assert.equal(d.shipping,0);assert.equal(d.total,20)
+ assert.equal(new URL(d.hostedPage).searchParams.get('importo'),'2000')
+ const o=env.DB.db.prepare('SELECT shipping_json FROM orders WHERE id=?').get(d.orderId),s=JSON.parse(o.shipping_json)
+ assert.equal(s.method,'pickup');assert.equal(s.cost,0);assert.match(s.pickupPoint,/Via Roma 27/)
+ // Without pickup the address is still mandatory
+ const missing=await request(env,'checkout/nexi',{termsAccepted:true,customer:{name:'C',email:'b@example.test',phone:'+393331234567'},shipping:{country:'IT'},items:[{id:'pk1',qty:1,size:'',color:''}]})
+ assert.equal(missing.status,409)
+})

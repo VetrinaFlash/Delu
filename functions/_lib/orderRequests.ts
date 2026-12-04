@@ -118,6 +118,7 @@ export async function orderRequestRoute(r:Request,env:any,path:string,admin:bool
  await env.DB.batch([env.DB.prepare("UPDATE payments SET status='PENDING',security_token=? WHERE order_id=?").bind(started.securityToken,o.id),env.DB.prepare("INSERT INTO order_audit(order_id,action,snapshot) VALUES(?,'HPP',?)").bind(o.id,JSON.stringify({hostedPage:started.hostedPage}))]);return reply({hostedPage:started.hostedPage})
 }
 async function createLabel(env:any,o:any,b:any){
+ if(JSON.parse(o.shipping_json||'{}').method==='pickup')return reply({error:'Ordine con ritiro in negozio: nessuna etichetta da creare.'},409)
  const paid=await env.DB.prepare("SELECT status FROM payments WHERE order_id=? AND status='PAID'").bind(o.id).first();if(!paid)return reply({error:'Etichetta disponibile solo dopo pagamento verificato.'},409)
  if(!env.SENDCLOUD_PUBLIC_KEY||!env.SENDCLOUD_SECRET_KEY||!env.SENDCLOUD_SENDER_ID)return reply({error:'Configura account Sendcloud, mittente e servizio corriere.'},503)
  const address=JSON.parse(o.shipping_json),weight=Number(b.weight),method=Number(b.shippingMethod),house=clean(b.houseNumber,30),street=clean(b.street,200)

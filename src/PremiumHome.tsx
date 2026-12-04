@@ -6,7 +6,7 @@ import { motion, useScroll, useSpring, useTransform, useReducedMotion, useMotion
 import { ArrowDownRight, ArrowRight, AtSign, Globe2, UserRound, Heart, MapPin, Search } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { CeremonyBanner } from './Ceremony'
-import { products } from './data'
+import { useLiveCatalog } from './useLiveCatalog'
 import { LocaleProvider, useLocale, type Locale } from './i18n'
 
 type HomeCopy={
@@ -101,7 +101,11 @@ function HomeInner(){
   const editorialClip=useTransform(editorialProgress,[0,.42,.85,1],['inset(9% 6% 9% 6% round 12px)','inset(0% 0% 0% 0% round 0px)','inset(0% 0% 0% 0% round 0px)','inset(3% 2% 3% 2% round 8px)'])
   const editorialScale=useTransform(editorialProgress,[0,1],[1.08,1])
   const editorialY=useTransform(editorialProgress,[0,1],['-4%','4%'])
-  const featured=(products.filter(p=>p.active!==false&&p.new).length?products.filter(p=>p.active!==false&&p.new):products.filter(p=>p.active!==false)).slice(0,4)
+  // Real catalogue from D1 (same source as the shop): products marked "new" first, available pieces before sold-out ones.
+  const {products:catalog}=useLiveCatalog()
+  const live=catalog.filter(p=>p.active!==false&&p.image)
+  const ranked=[...live].sort((a,b)=>Number(!!b.new)-Number(!!a.new)||Number((b.stock||0)>0)-Number((a.stock||0)>0))
+  const featured=ranked.slice(0,4)
 
   return <main className={`ph-root ph-atelier${scrolled?" atelier-scrolled":""}`}>
     <motion.div className="atelier-reading-progress" aria-hidden="true" style={{scaleX:readingProgress}}/>
