@@ -480,3 +480,4 @@ test('Nexi return/notification URLs use the official domain instead of the old p
  assert.equal(page.searchParams.get('urlpost'),'https://deluclotheshop.it/api/payments/nexi/notification')
  assert.ok(page.searchParams.get('url').startsWith('https://deluclotheshop.it/payment/result'))
 })
+test('admin nexi log requires admin session',async()=>{const env=await setup();const r=await request(env,'admin/nexi-log');assert.ok([401,403].includes(r.status))})
