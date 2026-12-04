@@ -472,3 +472,11 @@ test('Nexi Alias + MAC: voided or refused authorisations are never marked paid',
   assert.equal((await status(b)).paid,false)
  }finally{globalThis.fetch=original}
 })
+test('Nexi return/notification URLs use the official domain instead of the old pages.dev address',async()=>{
+ const env=await setup();env.SITE_URL='https://delu-49u.pages.dev';env.NEXI_XPAY_ALIAS='ALIAS_TEST';env.NEXI_XPAY_MAC_KEY='K';await request(env,'config')
+ env.DB.db.prepare("INSERT INTO products(id,name,slug,price_cents,category,stock) VALUES('dom1','Dom','dom',2000,'Accessori',2)").run()
+ const r=await request(env,'checkout/nexi',{termsAccepted:true,customer:{name:'C',email:'b@example.test',phone:'+393331234567'},shipping:{address:'Via 3',city:'Roma',postcode:'00100',country:'IT'},items:[{id:'dom1',qty:1,size:'',color:''}]})
+ const page=new URL((await r.json()).hostedPage)
+ assert.equal(page.searchParams.get('urlpost'),'https://deluclotheshop.it/api/payments/nexi/notification')
+ assert.ok(page.searchParams.get('url').startsWith('https://deluclotheshop.it/payment/result'))
+})
