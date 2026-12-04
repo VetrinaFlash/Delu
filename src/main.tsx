@@ -54,7 +54,7 @@ const root = ReactDOM.createRoot(document.getElementById('root')!)
 const isAdminRoute = window.location.pathname.startsWith('/admin')
 if(isAdminRoute){
  document.querySelector('link[rel=manifest]')?.setAttribute('href','/admin.webmanifest')
- const icon=document.createElement('link');icon.rel='apple-touch-icon';icon.href='/admin-icon-192.png';document.head.append(icon)
+ if(!document.querySelector('link[rel=apple-touch-icon][href="/admin-icon-192.png"]')){const icon=document.createElement('link');icon.rel='apple-touch-icon';icon.href='/admin-icon-192.png';document.head.append(icon)}
 }
 
 function RouteFallback(){
