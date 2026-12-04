@@ -481,3 +481,16 @@ test('Nexi return/notification URLs use the official domain instead of the old p
  assert.ok(page.searchParams.get('url').startsWith('https://www.deluclotheshop.it/payment/result'))
 })
 test('admin nexi log requires admin session',async()=>{const env=await setup();const r=await request(env,'admin/nexi-log');assert.ok([401,403].includes(r.status))})
+test('Nexi Alias + MAC: urlpost sent as GET is accepted and every hit is logged',async()=>{
+ const env=await setup();env.NEXI_XPAY_ALIAS='ALIAS_TEST';env.NEXI_XPAY_MAC_KEY='TEST_MAC_KEY';await request(env,'config')
+ env.DB.db.prepare("INSERT INTO products(id,name,slug,price_cents,category,stock) VALUES('get1','Get','get',2000,'Accessori',2)").run()
+ const {createHash}=await import('node:crypto'),sha1=s=>createHash('sha1').update(s).digest('hex')
+ const r=await request(env,'checkout/nexi',{termsAccepted:true,customer:{name:'C',email:'b@example.test',phone:'+393331234567'},shipping:{address:'Via 3',city:'Roma',postcode:'00100',country:'IT'},items:[{id:'get1',qty:1,size:'',color:''}]})
+ const d=await r.json(),amount=new URL(d.hostedPage).searchParams.get('importo')
+ const f={codTrans:d.orderId,esito:'OK',importo:amount,divisa:'EUR',data:'20261204',orario:'130000',codAut:'X1'}
+ f.mac=sha1('codTrans='+f.codTrans+'esito=OK'+'importo='+amount+'divisa=EUR'+'data=20261204'+'orario=130000'+'codAut=X1'+'TEST_MAC_KEY')
+ const res=await handler.onRequest({env,params:{},waitUntil:()=>{},request:new Request('https://shop.test/api/payments/nexi/notification?'+new URLSearchParams(f))})
+ assert.equal(res.status,200)
+ assert.equal(env.DB.db.prepare('SELECT status FROM payments WHERE order_id=?').get(d.orderId).status,'PAID')
+ assert.ok(env.DB.db.prepare("SELECT COUNT(*) n FROM order_audit WHERE action='NEXI_NOTIFY_HIT'").get().n>=1)
+})

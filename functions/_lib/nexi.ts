@@ -93,17 +93,18 @@ function currency(value:unknown){const c=str(value,3).toUpperCase();return c==='
  */
 export async function readNexiNotification(request:Request,env:NexiEnv):Promise<{ok:true;operation:NexiOperation;securityToken?:string}|{ok:false;status:number;error:string;form?:boolean;orderId?:string;debug?:Record<string,any>}>{
  const type=request.headers.get('content-type')||''
- if(/application\/json/i.test(type)){
+ if(request.method!=='GET'&&/application\/json/i.test(type)){
   const b:any=await request.json().catch(()=>null),op=b?.operation
   if(!str(op?.orderId,80)||!str(b?.securityToken))return{ok:false,status:400,error:'Notifica non valida'}
   return{ok:true,securityToken:str(b.securityToken),operation:{orderId:str(op.orderId,80),operationId:str(op.operationId,120),operationResult:str(op.operationResult,80),operationAmount:Number(op.operationAmount),operationCurrency:str(op.operationCurrency,3).toUpperCase()}}
  }
  // Alias + MAC: urlpost form (POST), fields signed with the merchant MAC key.
  if(nexiMode(env)!=='mac')return{ok:false,status:400,error:'Notifica non valida'}
- const form=await request.formData().catch(()=>null)
+ // urlpost is normally a form POST; GET with query parameters is accepted too.
+ const form:FormData|URLSearchParams|null=request.method==='GET'?new URL(request.url).searchParams:await request.formData().catch(()=>null)
  const f=(k:string)=>str(form?.get(k),300)
  const codTrans=f('codTrans'),esito=f('esito'),importo=f('importo'),divisa=f('divisa'),data=f('data'),orario=f('orario'),codAut=f('codAut'),mac=f('mac')
- const debug={fields:[...(form?.keys()||[])].sort().join(','),codTrans,esito,importo,divisa,data,orario,codAut:codAut?'set':'',codiceEsito:f('codiceEsito'),messaggio:f('messaggio').slice(0,120)}
+ const debug={fields:[...((form as any)?.keys?.()||[])].sort().join(','),codTrans,esito,importo,divisa,data,orario,codAut:codAut?'set':'',codiceEsito:f('codiceEsito'),messaggio:f('messaggio').slice(0,120)}
  if(!codTrans||!esito||!mac)return{ok:false,status:400,error:'Notifica non valida',form:true,orderId:codTrans,debug}
  const expected=await sha1Hex('codTrans='+codTrans+'esito='+esito+'importo='+importo+'divisa='+divisa+'data='+data+'orario='+orario+'codAut='+codAut+str(env.NEXI_XPAY_MAC_KEY))
  if(!sameHex(expected,mac))return{ok:false,status:401,error:'MAC non valido',form:true,orderId:codTrans,debug}
