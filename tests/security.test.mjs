@@ -494,3 +494,23 @@ test('Nexi Alias + MAC: urlpost sent as GET is accepted and every hit is logged'
  assert.equal(env.DB.db.prepare('SELECT status FROM payments WHERE order_id=?').get(d.orderId).status,'PAID')
  assert.ok(env.DB.db.prepare("SELECT COUNT(*) n FROM order_audit WHERE action='NEXI_NOTIFY_HIT'").get().n>=1)
 })
+test('failed or cancelled Nexi payments give the reserved stock back',async()=>{
+ const env=await setup();env.NEXI_XPAY_ALIAS='ALIAS_TEST';env.NEXI_XPAY_MAC_KEY='TEST_MAC_KEY';await request(env,'config')
+ env.DB.db.prepare("INSERT INTO products(id,name,slug,price_cents,category,stock) VALUES('st1','Stock','stock',2000,'Accessori',3)").run()
+ const {createHash}=await import('node:crypto'),sha1=s=>createHash('sha1').update(s).digest('hex')
+ const original=globalThis.fetch;let mode='missing'
+ globalThis.fetch=async(url,init)=>{if(String(url).includes('situazioneOrdine')){const b=JSON.parse(init.body)
+   if(mode==='missing')return new Response(JSON.stringify({esito:'KO',errore:{codice:1,messaggio:'Ordine non trovato'}}),{status:200})
+   const r={esito:'OK',idOperazione:'o',timeStamp:'1'};r.mac=sha1('esito=OK'+'idOperazione=o'+'timeStamp=1'+'TEST_MAC_KEY');return new Response(JSON.stringify({...r,report:[{codiceTransazione:b.codiceTransazione,stato:'Annullato',importo:2690,divisa:'EUR'}]}),{status:200})}
+  return new Response('{}',{status:200})}
+ const stock=()=>env.DB.db.prepare("SELECT stock FROM products WHERE id='st1'").get().stock
+ const payload={termsAccepted:true,customer:{name:'C',email:'b@example.test',phone:'+393331234567'},shipping:{address:'Via 3',city:'Roma',postcode:'00100',country:'IT'},items:[{id:'st1',qty:1,size:'',color:''}]}
+ try{
+  const a=(await(await request(env,'checkout/nexi',payload)).json()).orderId;assert.equal(stock(),2)
+  assert.equal((await(await request(env,'payments/nexi/status?cancelled=1&orderId='+a)).json()).status,'CANCELED');assert.equal(stock(),3)
+  mode='annullato'
+  const b=(await(await request(env,'checkout/nexi',payload)).json()).orderId;assert.equal(stock(),2)
+  await request(env,'payments/nexi/status?orderId='+b);assert.equal(stock(),3)
+  await request(env,'payments/nexi/status?orderId='+b);assert.equal(stock(),3,'release is idempotent')
+ }finally{globalThis.fetch=original}
+})

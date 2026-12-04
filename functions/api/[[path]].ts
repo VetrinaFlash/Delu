@@ -162,9 +162,17 @@ async function paymentStatus(request:Request,env:Env){if(!await limit(env,'payme
  if(!p)return json({error:'Ordine non trovato'},404)
  if(['PAID','PAID_STOCK_REVIEW'].includes(p.status))return json({paid:true,status:p.status})
  // A failure already recorded (verified notification or earlier check) is final: polling never turns it into a payment.
- if(failedStates.includes(p.status))return json({paid:false,status:p.status})
+ if(failedStates.includes(p.status)){await releaseInventory(env,orderId,p.status);return json({paid:false,status:p.status})}
  const found=await lookupNexiOrder(env,orderId)
  if(found&&found.found)await nexiAudit(env,orderId,'NEXI_LOOKUP',{...found.operation,raw:found.raw})
+ // Customer came back with "Annulla" and Nexi has no transaction for this order: give the items back now
+ // instead of keeping them out of stock until the reservation expires.
+ if(found&&!found.found&&new URL(request.url).searchParams.get('cancelled')==='1'&&['PENDING','CREATING'].includes(String(p.status))){
+  await env.DB.prepare("UPDATE payments SET status='CANCELED',operation_result='CANCELED',updated_at=CURRENT_TIMESTAMP WHERE order_id=? AND status IN ('PENDING','CREATING')").bind(orderId).run()
+  await releaseInventory(env,orderId,'CANCELED')
+  await env.DB.prepare("UPDATE orders SET status='Pagamento annullato',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='Pagamento in attesa'").bind(orderId).run()
+  await nexiAudit(env,orderId,'NEXI_CANCEL_RETURN',{})
+  return json({paid:false,status:'CANCELED'})}
  if(!found||!found.found)return json({paid:false,status:p.status})
  const op=found.operation,result=op.operationResult
  if(result==='EXECUTED'){if(op.operationAmount!==Number(p.amount_cents)||op.operationCurrency!=='EUR')return json({error:'Importo o valuta pagamento non coerente'},409)
